@@ -1,0 +1,13 @@
+.venv/
+**/__pycache__/
+**/*.pyc
+.pytest_cache/
+.git/
+.env
+data/
+experiments/results/
+dashboard/node_modules/
+dashboard/dist/
+notebooks/
+docs/
+*.pt

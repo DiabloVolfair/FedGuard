@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.egg-info/
+.pytest_cache/
+.ipynb_checkpoints/
+
+# Environment / secrets
+.env
+kaggle.json
+
+# Data (large; regenerate with scripts)
+data/raw/*
+data/processed/*
+data/partitions/*
+data/uploads/**/*
+data/samples/*
+!data/uploads/bank_*/
+!data/**/.gitkeep
+
+# Model checkpoints & experiment outputs
+*.pt
+*.pth
+experiments/results/*
+!experiments/results/.gitkeep
+
+# Frontend
+node_modules/
+dashboard/dist/
+
+# OS / editor
+.DS_Store
+.vscode/
+.idea/

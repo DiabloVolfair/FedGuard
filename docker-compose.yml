@@ -1,0 +1,153 @@
+# FedGuard, the whole system in containers (Phase 7).
+#
+#   docker compose up --build        build the image, start everything, train once
+#   open http://localhost:${API_PORT}  (default 8000) to watch the run live on the dashboard
+#
+# Containers:
+#   db         PostgreSQL (dashboard data)
+#   api        FastAPI + React dashboard
+#   fl-server  federated aggregation server; holds ONLY the global test set
+#   bank-1..5  one container per bank; each mounts ONLY its own bank_<n>.csv
+#              (+ its own data/uploads/bank_<n>/ from the bank portal, Phase 8)
+#
+# Train again (e.g. with an attack and a defence) without restarting db/api:
+#   FG_ATTACK_TYPE=scaling FG_DEFENSE=fedguard ./scripts/docker_fl.sh
+#
+# Settings come from .env; the FG_* values listed in x-fl-env can also be overridden
+# from the shell for one run, as in the example above.
+
+x-fl-env: &fl-env
+  FG_DATASET: ${FG_DATASET:-paysim}
+  FG_PARTITION: ${FG_PARTITION:-non_iid}
+  FG_NUM_ROUNDS: ${FG_NUM_ROUNDS:-20}
+  FG_STRATEGY: ${FG_STRATEGY:-fedavg}
+  FG_LOCAL_EPOCHS: ${FG_LOCAL_EPOCHS:-1}
+  FG_DP_ENABLED: ${FG_DP_ENABLED:-false}
+  FG_DP_TARGET_EPSILON: ${FG_DP_TARGET_EPSILON:-5.0}
+  FG_SECURE_AGG_ENABLED: ${FG_SECURE_AGG_ENABLED:-false}
+  FG_ATTACK_TYPE: ${FG_ATTACK_TYPE:-none}
+  FG_MALICIOUS_BANKS: ${FG_MALICIOUS_BANKS:-2}
+  FG_DEFENSE: ${FG_DEFENSE:-none}
+  FG_START_FROM_ACTIVE: ${FG_START_FROM_ACTIVE:-false}
+  FG_COMPRESS: ${FG_COMPRESS:-fp16}
+  FG_SERVER_ADDRESS: fl-server:8080
+  POSTGRES_HOST: db
+  POSTGRES_PORT: "5432"
+
+x-app: &app
+  build: .
+  image: fedguard:latest
+  env_file:
+    - path: .env
+      required: false
+  user: "${FG_UID:-1000}:${FG_GID:-1000}"   # files written to your folder stay owned by you
+  networks: [fedguard-net]
+
+x-bank: &bank
+  <<: *app
+  command: ["python", "-m", "fedguard.client.run_bank"]
+  restart: "no"
+
+services:
+  db:
+    image: postgres:16-alpine
+    container_name: fedguard-db
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-fedguard}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-fedguard}
+    ports:
+      - "${POSTGRES_PORT:-5433}:5432"   # for psql / pgAdmin on your laptop
+    volumes:
+      - fedguard-pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-fedguard}"]
+      interval: 5s
+      retries: 10
+    restart: unless-stopped
+    networks: [fedguard-net]
+
+  api:
+    <<: *app
+    container_name: fedguard-api
+    command: ["python", "-m", "api.main"]
+    environment:
+      <<: *fl-env
+      API_HOST: 0.0.0.0
+      API_PORT: "8000"
+      FG_DB_LOGGING: "true"
+    ports:
+      - "${API_PORT:-8000}:8000"
+    volumes:
+      # the dashboard's "Start a run" button runs an all-in-one SIMULATION, so the API
+      # needs read access to the data; the real federated run below keeps banks separate
+      - ./data:/app/data:ro
+      # Phase 8 bank portal: uploads are written to each bank's own folder data/uploads/bank_<n>/
+      - ./data/uploads:/app/data/uploads
+      - ./experiments/results:/app/experiments/results
+    depends_on:
+      db: {condition: service_healthy}
+    restart: unless-stopped
+
+  fl-server:
+    <<: *app
+    container_name: fedguard-server
+    command: ["python", "-m", "fedguard.server.server_app", "--engine", "grpc"]
+    environment:
+      <<: *fl-env
+      FG_NUM_BANKS: "5"
+      FG_SERVER_ADDRESS: 0.0.0.0:8080
+      FG_DB_LOGGING: "true"
+    volumes:
+      # server sees only the held-out test set (+ scaler/meta), never a bank's file
+      - ./data/processed/${FG_DATASET:-paysim}:/app/data/processed/${FG_DATASET:-paysim}:ro
+      - ./experiments/results:/app/experiments/results
+    depends_on:
+      db: {condition: service_healthy}
+    restart: "no"
+
+  bank-1:
+    <<: *bank
+    container_name: fedguard-bank-1
+    environment: {<<: *fl-env, FG_BANK_ID: "1"}
+    volumes:
+      - ./data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_1.csv:/app/data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_1.csv:ro
+      - ./data/uploads/bank_1:/app/data/uploads/bank_1:ro   # data this bank added in its portal
+
+  bank-2:
+    <<: *bank
+    container_name: fedguard-bank-2
+    environment: {<<: *fl-env, FG_BANK_ID: "2"}
+    volumes:
+      - ./data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_2.csv:/app/data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_2.csv:ro
+      - ./data/uploads/bank_2:/app/data/uploads/bank_2:ro   # data this bank added in its portal
+
+  bank-3:
+    <<: *bank
+    container_name: fedguard-bank-3
+    environment: {<<: *fl-env, FG_BANK_ID: "3"}
+    volumes:
+      - ./data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_3.csv:/app/data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_3.csv:ro
+      - ./data/uploads/bank_3:/app/data/uploads/bank_3:ro   # data this bank added in its portal
+
+  bank-4:
+    <<: *bank
+    container_name: fedguard-bank-4
+    environment: {<<: *fl-env, FG_BANK_ID: "4"}
+    volumes:
+      - ./data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_4.csv:/app/data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_4.csv:ro
+      - ./data/uploads/bank_4:/app/data/uploads/bank_4:ro   # data this bank added in its portal
+
+  bank-5:
+    <<: *bank
+    container_name: fedguard-bank-5
+    environment: {<<: *fl-env, FG_BANK_ID: "5"}
+    volumes:
+      - ./data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_5.csv:/app/data/partitions/${FG_DATASET:-paysim}/${FG_PARTITION:-non_iid}/bank_5.csv:ro
+      - ./data/uploads/bank_5:/app/data/uploads/bank_5:ro   # data this bank added in its portal
+
+networks:
+  fedguard-net:
+
+volumes:
+  fedguard-pgdata:
