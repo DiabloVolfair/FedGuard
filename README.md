@@ -287,6 +287,85 @@ Bank-portal demo files: `python -m scripts.generate_synthetic --upload-for 4 --r
 
 Notes: features drop personal data (names, street, card number, account ids). Sparkov's card-history features (time since the card's last transaction, amount vs the card's usual amount) use only earlier transactions. Predict, the bank portal's upload/scan and model rollback stay on PaySim (they need PaySim's columns), so roll-back is only offered for PaySim runs. Tests: `tests/test_datasets.py` (uses small fake files, no download needed).
 
+## Phase 9: Production on AWS (Terraform)
+One `terraform apply` builds the whole system on AWS; `terraform destroy` removes all of it.
+
+```
+ internet ──HTTPS 443──> Caddy ──> API + dashboard ──> RDS PostgreSQL (private subnet)
+                          (Let's Encrypt)   │
+                                            └─ Flower server <──TLS── bank-1 … bank-5
+ EC2 server (Docker)   S3: data, results, model checkpoints   ECR: image   Secrets Manager: passwords
+ CloudWatch: container logs + alarms        Budget: email at 50/80/100% of $20
+ GitHub Actions: tests ─> build image ─> push to ECR ─> deploy (no AWS keys stored in GitHub)
+```
+
+| File | What it does |
+|---|---|
+| `infra/terraform/*.tf` | VPC, firewall (only 80/443 open, no SSH), EC2 + Elastic IP, RDS, S3, ECR, Secrets Manager, CloudWatch, budget, GitHub OIDC role |
+| `deploy/docker-compose.aws.yml` | AWS version of the stack: ECR image, RDS with SSL, Caddy HTTPS, Flower TLS, CloudWatch logs |
+| `deploy/deploy.sh`, `deploy/train.sh` | run on the server: (re)deploy, one federated training run |
+| `deploy/make_tls_certs.sh` | CA + server certificate for the bank ↔ server TLS link |
+| `infra/scripts/push_data.sh` | copy your prepared datasets (and runs) to S3 |
+| `infra/scripts/remote.sh` | run commands on the server from your laptop (deploy, train, logs, status) |
+| `.github/workflows/deploy.yml` | tests on every push and PR; build + deploy on push to `main` |
+
+**Cost:** about $2.50 a day while it runs (EC2 m7i-flex.large ~$2.15, RDS db.t4g.micro ~$0.45, IP, disk, secrets). Run `terraform destroy` when you are not using it; `terraform apply` brings it back in ~15 minutes.
+
+### First deploy, step by step
+You need: the AWS CLI with the `fedguard` profile (`aws sts get-caller-identity --profile fedguard` works) and Terraform ≥ 1.6.
+
+```bash
+# 0. Terraform (once)
+wget -O- https://apt.releases.hashicorp.com/gpg | sudo gpg --dearmor -o /usr/share/keyrings/hashicorp.gpg
+echo "deb [signed-by=/usr/share/keyrings/hashicorp.gpg] https://apt.releases.hashicorp.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/hashicorp.list
+sudo apt update && sudo apt install terraform
+
+# 0b. GitHub workflow (once; a copy is kept in infra/github/)
+mkdir -p .github/workflows && cp infra/github/deploy.yml .github/workflows/deploy.yml
+
+# 1. Settings
+cd infra/terraform
+cp terraform.tfvars.example terraform.tfvars      # put your email in alert_email
+terraform init
+
+# 2. Create everything (shows the plan first; type yes). Takes ~10-15 minutes (RDS is slow).
+terraform apply
+
+# 3. Confirm the "AWS Notification - Subscription Confirmation" email.
+
+# 4. GitHub: repo > Settings > Secrets and variables > Actions > Variables > New repository variable,
+#    one for each line of:
+terraform output github_variables
+
+# 5. Data to S3 (from the FedGuard folder)
+cd ../..
+WITH_RESULTS=1 bash infra/scripts/push_data.sh
+
+# 6. GitHub > Actions > test-build-deploy > Run workflow (or just push to main).
+#    ~10 minutes: tests, image build, deploy. Then:
+cd infra/terraform && terraform output url
+terraform output -raw admin_password; echo       # login: admin
+terraform output -raw bank_password; echo        # login: bank1 ... bank5
+```
+
+### Everyday use
+```bash
+git push                                                    # tests + build + deploy automatically
+bash infra/scripts/remote.sh train FG_NUM_ROUNDS=5          # federated run on AWS (5 banks, TLS)
+bash infra/scripts/remote.sh train FG_NUM_ROUNDS=5 FG_ATTACK_TYPE=scaling FG_DEFENSE=fedguard
+bash infra/scripts/remote.sh train-log                      # how it is going
+bash infra/scripts/remote.sh status                         # containers, disk, memory
+bash infra/scripts/remote.sh logs api                       # or caddy, server, bank-3 ...
+cd infra/terraform && terraform destroy                     # stop ALL charges
+```
+Logs are also in the AWS console: CloudWatch > Log groups > `/fedguard/containers`.
+Training on the server's CPU is slower than your laptop's GPU (a few minutes per round): use 5-10 rounds for demos, or set `instance_type = "t3.xlarge"` for a while.
+
+**A bank outside AWS (optional demo):** put your laptop's public IP in `bank_cidrs` in `terraform.tfvars` and `terraform apply`. Then download the CA certificate with `aws s3 cp s3://$(terraform output -raw bucket)/public/ca.crt certs/ca.crt --profile fedguard` and run a bank against the cloud server:
+`FG_BANK_ID=3 FG_SERVER_ADDRESS=<domain>:8080 FG_TLS_CA=certs/ca.crt python -m fedguard.client.run_bank` (the other 4 banks run on AWS with `train`).
+
+**Security notes for the report:** no SSH port (Systems Manager instead); IMDSv2 only; disk, database and bucket encrypted; database in a private subnet, reachable only from the server; passwords generated by Terraform and kept in Secrets Manager; GitHub deploys through a short-lived OIDC role that only `main` of this repo can use; bank ↔ server traffic is TLS; the dashboard is HTTPS only.
+
 ## Configuration
 All settings live in `fedguard/config.py` and can be changed in `.env` without touching code: number of banks, rounds, FedAvg/FedProx, IID/non-IID split, DP on/off and target ε, attack type, defence method, and database credentials.
 

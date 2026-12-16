@@ -269,9 +269,17 @@ def _run_grpc(strat, n: int, rounds: int) -> None:
     from flwr.server import start_server
 
     address = os.environ.get("FG_SERVER_ADDRESS", "0.0.0.0:8080")
-    print(f"   [server] listening on {address}, waiting for {n} banks to connect ...", flush=True)
+    certificates = None
+    tls_dir = os.environ.get("FG_TLS_DIR", "")  # Phase 9: encrypt the bank <-> server link
+    if tls_dir:
+        from pathlib import Path
+
+        d = Path(tls_dir)
+        certificates = tuple((d / f).read_bytes() for f in ("ca.crt", "server.crt", "server.key"))
+    print(f"   [server] listening on {address} ({'TLS' if certificates else 'no TLS'}), "
+          f"waiting for {n} banks to connect ...", flush=True)
     start_server(server_address=address, config=ServerConfig(num_rounds=rounds, round_timeout=None),
-                 strategy=strat)
+                 strategy=strat, certificates=certificates)
 
 
 def _run_ray(strat, n: int, rounds: int, quiet: bool) -> None:

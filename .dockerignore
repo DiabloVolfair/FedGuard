@@ -11,3 +11,7 @@ dashboard/dist/
 notebooks/
 docs/
 *.pt
+infra/
+.github/
+certs/
+deploy/

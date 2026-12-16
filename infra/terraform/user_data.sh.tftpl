@@ -1,0 +1,61 @@
+#!/bin/bash
+# First boot of the FedGuard server (Amazon Linux 2023). Log: /var/log/fedguard-setup.log
+exec > >(tee -a /var/log/fedguard-setup.log) 2>&1
+set -euxo pipefail
+
+# --- Docker + Compose, jq, 4 GB swap (training peaks) ----------------------------------
+dnf install -y docker jq
+mkdir -p /usr/libexec/docker/cli-plugins
+curl -fsSL -o /usr/libexec/docker/cli-plugins/docker-compose \
+  https://github.com/docker/compose/releases/download/v2.32.4/docker-compose-linux-x86_64
+chmod +x /usr/libexec/docker/cli-plugins/docker-compose
+systemctl enable --now docker
+if [ ! -f /swapfile ]; then
+  fallocate -l 4G /swapfile && chmod 600 /swapfile && mkswap /swapfile && swapon /swapfile
+  echo '/swapfile none swap sw 0 0' >> /etc/fstab
+fi
+
+# --- settings from Terraform ------------------------------------------------------------
+mkdir -p /opt/fedguard
+cat > /opt/fedguard/env.sh <<ENV
+export FG_BUCKET=${bucket}
+export AWS_REGION=${region}
+export AWS_DEFAULT_REGION=${region}
+export FG_SECRET_ID=${secret_id}
+export FG_ECR_REPO=${ecr_repo}
+export FG_DOMAIN=${domain}
+export POSTGRES_HOST=${db_host}
+export POSTGRES_USER=${db_user}
+export POSTGRES_DB=${db_name}
+export FG_LOG_GROUP=${log_group}
+ENV
+source /opt/fedguard/env.sh
+
+# --- copy training results to S3 every hour (model checkpoints, run logs) --------------
+cat > /etc/systemd/system/fedguard-backup.service <<'UNIT'
+[Unit]
+Description=Copy FedGuard results to S3
+[Service]
+Type=oneshot
+ExecStart=/bin/bash -c 'source /opt/fedguard/env.sh && aws s3 sync /opt/fedguard/experiments/results/ s3://$FG_BUCKET/results/ --only-show-errors'
+UNIT
+cat > /etc/systemd/system/fedguard-backup.timer <<'UNIT'
+[Unit]
+Description=Hourly FedGuard results backup
+[Timer]
+OnCalendar=hourly
+Persistent=true
+[Install]
+WantedBy=timers.target
+UNIT
+systemctl daemon-reload
+systemctl enable --now fedguard-backup.timer
+
+# --- first deploy, if GitHub Actions has already pushed an image ------------------------
+aws s3 sync "s3://$FG_BUCKET/app/" /opt/fedguard/ --only-show-errors
+chmod +x /opt/fedguard/deploy/*.sh
+if aws ecr describe-images --repository-name "$${FG_ECR_REPO##*/}" --image-ids imageTag=latest >/dev/null 2>&1; then
+  /opt/fedguard/deploy/deploy.sh latest
+else
+  echo "No image in ECR yet: run the GitHub Actions workflow (it deploys here when done)."
+fi

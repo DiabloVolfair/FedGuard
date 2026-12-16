@@ -34,3 +34,11 @@ dashboard/dist/
 .DS_Store
 .vscode/
 .idea/
+
+# Phase 9: Terraform state and your settings stay on your laptop
+infra/terraform/.terraform/
+*.tfstate
+*.tfstate.*
+terraform.tfvars
+crash.log
+certs/

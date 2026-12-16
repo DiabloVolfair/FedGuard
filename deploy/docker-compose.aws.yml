@@ -1,0 +1,93 @@
+# Phase 9: FedGuard on AWS. Used ON TOP of the normal docker-compose.yml:
+#
+#   docker compose -f docker-compose.yml -f deploy/docker-compose.aws.yml up -d api caddy
+#
+# deploy/deploy.sh and deploy/train.sh run these commands on the EC2 server for you.
+# Differences from running on your laptop:
+#   - the image comes from Amazon ECR (built by GitHub Actions), not built locally
+#   - the database is Amazon RDS (the local "db" container is switched off)
+#   - Caddy serves the dashboard over HTTPS with a free Let's Encrypt certificate
+#   - banks talk to the Flower server over TLS (certs made by deploy/make_tls_certs.sh)
+#   - every container's log goes to CloudWatch Logs
+# Values like ${POSTGRES_HOST} come from /opt/fedguard/.env, which deploy.sh writes
+# from Terraform's settings and AWS Secrets Manager.
+
+x-aws: &aws
+  image: ${FG_IMAGE:?FG_IMAGE is not set - run deploy/deploy.sh}
+  logging:
+    driver: awslogs
+    options:
+      awslogs-region: ${AWS_REGION}
+      awslogs-group: ${FG_LOG_GROUP}
+      tag: "{{.Name}}"
+
+x-aws-env: &aws-env
+  POSTGRES_HOST: ${POSTGRES_HOST}
+  POSTGRES_PORT: "5432"
+  POSTGRES_SSLMODE: require
+
+x-aws-bank: &aws-bank
+  <<: *aws
+  volumes:
+    - ./certs/ca.crt:/certs/ca.crt:ro
+
+services:
+  db:
+    profiles: ["local-db"]          # Amazon RDS is used instead
+
+  api:
+    <<: *aws
+    environment: *aws-env
+    ports: !reset []                # not published: only Caddy reaches it
+    depends_on: !reset []
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=4)"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 40s
+
+  caddy:
+    image: caddy:2-alpine
+    container_name: fedguard-caddy
+    command: ["caddy", "reverse-proxy", "--from", "${FG_DOMAIN}", "--to", "api:8000"]
+    ports: ["80:80", "443:443"]
+    volumes:
+      - caddy-data:/data
+    restart: unless-stopped
+    networks: [fedguard-net]
+    logging:
+      driver: awslogs
+      options:
+        awslogs-region: ${AWS_REGION}
+        awslogs-group: ${FG_LOG_GROUP}
+        tag: "{{.Name}}"
+
+  fl-server:
+    <<: *aws
+    environment:
+      <<: *aws-env
+      FG_TLS_DIR: /certs
+    ports: ["8080:8080"]            # open to the internet only if bank_cidrs is set in Terraform
+    depends_on: !reset []
+    volumes:
+      - ./certs/server:/certs:ro
+
+  bank-1:
+    <<: *aws-bank
+    environment: {<<: *aws-env, FG_TLS_CA: /certs/ca.crt}
+  bank-2:
+    <<: *aws-bank
+    environment: {<<: *aws-env, FG_TLS_CA: /certs/ca.crt}
+  bank-3:
+    <<: *aws-bank
+    environment: {<<: *aws-env, FG_TLS_CA: /certs/ca.crt}
+  bank-4:
+    <<: *aws-bank
+    environment: {<<: *aws-env, FG_TLS_CA: /certs/ca.crt}
+  bank-5:
+    <<: *aws-bank
+    environment: {<<: *aws-env, FG_TLS_CA: /certs/ca.crt}
+
+volumes:
+  caddy-data:

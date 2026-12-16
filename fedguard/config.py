@@ -140,6 +140,7 @@ class DBConfig:
     db: str = _env("POSTGRES_DB", "fedguard")
     host: str = _env("POSTGRES_HOST", "localhost")
     port: int = _env("POSTGRES_PORT", 5432, int)
+    sslmode: str = _env("POSTGRES_SSLMODE", "")   # Phase 9: "require" for Amazon RDS
     api_port: int = _env("API_PORT", 8000, int)
 
     # log every federated round to the database (the dashboard reads it from there)
@@ -157,7 +158,8 @@ class DBConfig:
     def url(self) -> str:
         if self.url_override:
             return self.url_override
-        return f"postgresql+psycopg2://{self.user}:{self.password}@{self.host}:{self.port}/{self.db}"
+        url = f"postgresql+psycopg2://{self.user}:{self.password}@{self.host}:{self.port}/{self.db}"
+        return f"{url}?sslmode={self.sslmode}" if self.sslmode else url
 
 
 @dataclass(frozen=True)

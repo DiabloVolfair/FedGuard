@@ -95,7 +95,15 @@ def main() -> None:
     hb.start()
     try:
         wait_for_server(address, float(os.environ.get("FG_CONNECT_TIMEOUT", 600)))
-        start_client(server_address=address, client=client.to_client(), insecure=True)
+        ca = os.environ.get("FG_TLS_CA", "")  # Phase 9: CA certificate that signed the server's
+        if ca:
+            from pathlib import Path
+
+            print(f"[bank {bank_id}] using TLS (server certificate checked against {ca})", flush=True)
+            start_client(server_address=address, client=client.to_client(),
+                         root_certificates=Path(ca).read_bytes())
+        else:
+            start_client(server_address=address, client=client.to_client(), insecure=True)
     finally:
         hb.stop()
     print(f"[bank {bank_id}] training finished, disconnected.", flush=True)

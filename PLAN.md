@@ -184,7 +184,7 @@ Ideas borrowed from a reference federated-learning project (reviewed 2026-12-03)
 - Sparkov (banks split by US region), BAF Base variant (banks split by month), FedGuard's own synthetic generator (each bank has its own kinds of fraud).
 - First results (10 rounds, natural split): Sparkov F1 0.60 / PR-AUC 0.64; BAF F1 0.18 / PR-AUC 0.16.
 
-### Phase 9: Production deployment on AWS (3 days)
+### Phase 9: Production deployment on AWS (3 days) (code done 2026-12-16)
 - **Hosting:** one EC2 instance running the Docker Compose stack (simple and cheap for a demo); ECS Fargate described in the report as the scale-up path.
 - **Infrastructure as code:** the AWS setup (VPC, security groups, EC2, RDS, S3, IAM, CloudWatch alarm, billing alert) written in **Terraform**, so `terraform apply` creates it and `terraform destroy` removes it (no forgotten paid resources).
 - **Database and storage:** Amazon RDS PostgreSQL; S3 for model checkpoints and experiment results (uploaded bank data stays in the bank's own storage).

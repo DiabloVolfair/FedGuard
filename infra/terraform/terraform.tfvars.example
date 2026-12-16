@@ -1,0 +1,11 @@
+# Copy to terraform.tfvars (that file is not committed) and fill in.
+alert_email = "vyasnaman981@gmail.com"     # billing alerts + server alarms
+github_repo = "DiabloVolfair/FedGuard"
+region      = "ap-south-1"          # Mumbai
+aws_profile = "fedguard"            # from: aws configure --profile fedguard
+
+# optional
+# instance_type      = "t3.large"   # t3.xlarge trains twice as fast, costs twice as much
+# monthly_budget_usd = 20
+# domain             = ""           # your own domain; empty = free <ip>.sslip.io
+# bank_cidrs         = ["203.0.113.7/32"]   # let your laptop join training as a bank over TLS
